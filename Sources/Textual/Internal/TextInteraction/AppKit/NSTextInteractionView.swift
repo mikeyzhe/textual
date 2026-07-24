@@ -58,22 +58,38 @@
 
       switch event.clickCount {
       case 1:
-        if let url = model.url(for: location) {
+        // Shift-click extends the current selection from a fixed anchor to the clicked position
+        // (standard AppKit text-view behavior) instead of clearing it. Without shift the click
+        // either follows a link or starts a fresh selection, remembering the click as the anchor
+        // so a subsequent shift-click can pivot around it.
+        if event.modifierFlags.contains(.shift),
+          let clicked = model.closestPosition(to: location),
+          let anchor = shiftExtendAnchor(from: location)
+        {
+          selectionAnchor = anchor
+          model.selectedRange = TextRange(from: anchor, to: clicked)
+          dragStart = anchor
+        } else if !event.modifierFlags.contains(.shift), let url = model.url(for: location) {
           openURL(url)
+          dragStart = model.closestPosition(to: location)
         } else {
           resetSelection()
+          let clicked = model.closestPosition(to: location)
+          dragStart = clicked
+          selectionAnchor = clicked
         }
-        dragStart = model.closestPosition(to: location)
       case 2:
         if let position = model.closestPosition(to: location) {
           model.selectedRange = model.wordRange(for: position)
         }
         dragStart = nil
+        selectionAnchor = nil
       case 3:
         if let position = model.closestPosition(to: location) {
           model.selectedRange = model.blockRange(for: position)
         }
         dragStart = nil
+        selectionAnchor = nil
       default:
         break
       }
@@ -250,6 +266,32 @@
       // scroll to make the new position visible
       let caretRect = model.caretRect(for: newPosition)
       scrollToVisible(caretRect)
+    }
+
+    /// The fixed end a shift-click should pivot around. Prefers a persistent anchor left by a
+    /// prior click or keyboard extension so consecutive shift-clicks keep the same anchor;
+    /// otherwise (a bare drag or word/line selection left none) keeps whichever end of the current
+    /// selection is farther from the click. Returns nil when there is nothing to extend.
+    private func shiftExtendAnchor(from location: CGPoint) -> TextPosition? {
+      if let selectionAnchor {
+        return selectionAnchor
+      }
+      guard let selection = model.selectedRange, !selection.isCollapsed else {
+        return nil
+      }
+      return squaredDistance(from: location, to: selection.start)
+        >= squaredDistance(from: location, to: selection.end)
+        ? selection.start
+        : selection.end
+    }
+
+    /// Squared pixel distance from `point` to a position's caret rect center. Squared is enough to
+    /// compare two endpoints, so no `sqrt` (and no extra math import) is needed.
+    private func squaredDistance(from point: CGPoint, to position: TextPosition) -> CGFloat {
+      let rect = model.caretRect(for: position)
+      let dx = rect.midX - point.x
+      let dy = rect.midY - point.y
+      return dx * dx + dy * dy
     }
 
     private func resetSelection() {
